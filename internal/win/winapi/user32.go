@@ -34,6 +34,7 @@ var (
 	sendMessage                  = user32.NewProc("SendMessageW")
 	getWindowThreadProcessId     = user32.NewProc("GetWindowThreadProcessId")
 	moveWindow                   = user32.NewProc("MoveWindow")
+	getWindowRgnBox              = user32.NewProc("GetWindowRgnBox")
 	setWindowRgn                 = user32.NewProc("SetWindowRgn")
 	redrawWindow                 = user32.NewProc("RedrawWindow")
 	setThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
@@ -172,6 +173,11 @@ func SetWindowRgn(hWnd windows.HWND, region uintptr, redraw bool) bool {
 	}
 	r, _, _ := setWindowRgn.Call(uintptr(hWnd), region, uintptr(shouldRedraw))
 	return r != 0
+}
+
+func GetWindowRgnBox(hWnd windows.HWND, rect *Rect) bool {
+	result, _, _ := getWindowRgnBox.Call(uintptr(hWnd), uintptr(unsafe.Pointer(rect)))
+	return result > 1
 }
 
 func RefreshWindowFrame(hWnd windows.HWND) bool {

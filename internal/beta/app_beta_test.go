@@ -43,7 +43,7 @@ func TestRemoveAdsWindowLayouts(t *testing.T) {
 		result, _, _ := defWindowProc.Call(hwnd, message, wParam, lParam)
 		return result
 	})
-	for _, name := range []string{"Qt6AdBlockTestQWindowIcon", chromeWidgetContainer, chromeWidgetWindow, "Chrome_RenderWidgetHostHWND"} {
+	for _, name := range []string{"Qt6AdBlockTestQWindowIcon", chromeWidgetContainer, chromeWidgetWindow, "Chrome_RenderWidgetHostHWND", "Intermediate D3D Window"} {
 		className, _ := syscall.UTF16PtrFromString(name)
 		class := windowClassEx{Size: uint32(unsafe.Sizeof(windowClassEx{})), WindowProc: windowProc, Instance: instance, ClassName: className}
 		atom, _, err := registerClass.Call(uintptr(unsafe.Pointer(&class)))
@@ -62,18 +62,23 @@ func TestRemoveAdsWindowLayouts(t *testing.T) {
 		return windows.HWND(handle)
 	}
 	for _, test := range []struct {
-		name    string
-		owned   bool
-		nested  bool
-		title   string
-		blocked bool
+		name      string
+		owned     bool
+		nested    bool
+		title     string
+		d3d       bool
+		collapsed bool
+		blocked   bool
 	}{
-		{"child-moment", false, false, momentAdWindowTitle, true},
-		{"owned-moment", true, false, momentAdWindowTitle, true},
-		{"child-adfit", false, false, "AdFit NAS Advertisement", true},
-		{"owned-adfit", true, false, "AdFit NAS Advertisement", true},
-		{"owned-adfit-nested", true, true, "AdFit NAS Advertisement", true},
-		{"owned-video", true, false, "Video player", false},
+		{"child-moment", false, false, momentAdWindowTitle, false, false, true},
+		{"owned-moment", true, false, momentAdWindowTitle, false, false, true},
+		{"child-adfit", false, false, "AdFit NAS Advertisement", false, false, true},
+		{"owned-adfit", true, false, "AdFit NAS Advertisement", false, false, true},
+		{"owned-adfit-nested", true, true, "AdFit NAS Advertisement", false, false, true},
+		{"owned-moment-d3d", true, true, momentAdWindowTitle, true, false, true},
+		{"owned-moment-already-collapsed", true, true, momentAdWindowTitle, true, true, true},
+		{"owned-video", true, false, "Video player", false, false, false},
+		{"owned-video-d3d", true, true, "Video player", true, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runtime.LockOSThread()
@@ -98,7 +103,19 @@ func TestRemoveAdsWindowLayouts(t *testing.T) {
 			}
 			host := create(chromeWidgetContainer, "", 0x50000000, container, 0, 0, 392, 92)
 			renderer := create(chromeWidgetWindow, test.title, 0x50000000, host, 0, 0, 400, 100)
-			create("Chrome_RenderWidgetHostHWND", chromeLegacyTitle, 0x50000000, renderer, 0, 0, 400, 100)
+			if test.d3d {
+				create("Intermediate D3D Window", "", 0x50000000, renderer, 0, 0, 400, 100)
+			} else {
+				create("Chrome_RenderWidgetHostHWND", chromeLegacyTitle, 0x50000000, renderer, 0, 0, 400, 100)
+			}
+			if test.collapsed {
+				adRegion := winapi.CreateRoundRectRgn(0, 0, 401, 101, 1, 1)
+				if !winapi.SetWindowRgn(ad, adRegion, false) {
+					winapi.DeleteObject(adRegion)
+					t.Fatal("could not set the ad region")
+				}
+				collapseAdWindow(ad)
+			}
 			TrackWindow(main, winapi.GetClassName(main), winapi.GetParent(main))
 			if test.owned {
 				TrackWindow(ad, winapi.GetClassName(ad), winapi.GetParent(ad))

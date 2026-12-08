@@ -231,8 +231,14 @@ func getWindowClass(handle windows.HWND) string {
 	return class
 }
 
-func Run(ctx context.Context) {
-	go run(ctx, startWinEventHooks())
+func Run(ctx context.Context) <-chan struct{} {
+	done := make(chan struct{})
+	hooks := startWinEventHooks()
+	go func() {
+		defer close(done)
+		run(ctx, hooks)
+	}()
+	return done
 }
 
 func run(ctx context.Context, hooks *winEventHooks) {

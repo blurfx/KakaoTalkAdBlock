@@ -18,6 +18,7 @@ const VERSION = "2.2.8"
 
 func main() {
 	ctx, cancel := context.WithCancel(context.Background())
+	done := internal.Run(ctx)
 	destroy := func() {
 		cancel()
 		systray.Quit()
@@ -61,9 +62,7 @@ func main() {
 			}
 		})
 		systray.AddMenuItem("E&xit", "Exit").Click(destroy)
-
-		internal.Run(ctx)
-	}, func() {
-		cancel()
-	})
+	}, cancel)
+	cancel()
+	<-done
 }
