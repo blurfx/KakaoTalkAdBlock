@@ -19,25 +19,35 @@ const (
 	momentAdWindowTitle   = "MOMENT 광고"
 	adFitAdWindowTitle    = "AdFit NAS Advertisement"
 	chromeLegacyTitle     = "Chrome Legacy Window"
+	chromeD3DWindowClass  = "Intermediate D3D Window"
 	qt6AdContainerTitle   = "KakaoTalkUI"
 	clipExtraPadding      = 6
 	cornerDiameter        = 16
 	referenceDPI          = 144
 )
 
+type dwmBorderMode uint8
+
+const (
+	dwmBorderUnknown dwmBorderMode = iota
+	dwmBorderMargins
+	dwmBorderHidden
+	dwmBorderWindowStyle
+)
+
 type windowClip struct {
-	adHeight            int32
-	bottomInset         int32
-	dpi                 uint32
-	adWindow            windows.HWND
-	originalStyle       uintptr
-	styleChanged        bool
-	dwmMarginsSupported int8
-	appliedWidth        int32
-	appliedHeight       int32
-	appliedCropHeight   int32
-	appliedDpi          uint32
-	refreshTicks        uint8
+	adHeight          int32
+	bottomInset       int32
+	dpi               uint32
+	adWindow          windows.HWND
+	originalStyle     uintptr
+	styleChanged      bool
+	borderMode        dwmBorderMode
+	appliedWidth      int32
+	appliedHeight     int32
+	appliedCropHeight int32
+	appliedDpi        uint32
+	refreshTicks      uint8
 }
 
 var mutex = &sync.Mutex{}
@@ -123,7 +133,7 @@ func hideAds(mainWindow windows.HWND) {
 		if winapi.GetClassName(handle) != chromeWidgetWindow || !isAdWindowTitle(winapi.GetWindowText(handle)) {
 			continue
 		}
-		if !containsChromeLegacyWindow(handle) {
+		if !hasAdRendererSurface(handle) {
 			continue
 		}
 
@@ -168,10 +178,18 @@ func getAdCandidateWindows(mainWindow windows.HWND) []windows.HWND {
 			continue
 		}
 		// EnumChildWindows does not enumerate owned top-level windows.
-		if owner == mainWindow && winapi.IsWindowVisible(handle) {
-			handles = append(handles, handle)
-			handles = append(handles, getChildWindows(handle)...)
+		if owner != mainWindow {
+			continue
 		}
+		if !winapi.IsWindowVisible(handle) {
+			var rect winapi.Rect
+			if winapi.GetWindowText(handle) != qt6AdContainerTitle ||
+				!winapi.GetWindowRect(handle, &rect) || !recoverCollapsedAdRect(handle, &rect) {
+				continue
+			}
+		}
+		handles = append(handles, handle)
+		handles = append(handles, getChildWindows(handle)...)
 	}
 	return handles
 }
@@ -201,6 +219,9 @@ func clipWindowForAd(mainWindow, adWindow windows.HWND) {
 	adRect := new(winapi.Rect)
 	measured := false
 	if winapi.GetWindowRect(adWindow, adRect) {
+		if !known {
+			recoverCollapsedAdRect(adWindow, adRect)
+		}
 		if adHeight, bottomInset, ok := measureAd(mainRect, adRect); ok {
 			clip.adHeight = adHeight
 			clip.bottomInset = bottomInset
@@ -239,16 +260,20 @@ func clipWindowForAd(mainWindow, adWindow windows.HWND) {
 		clip.appliedDpi != currentDpi
 	delayedRefresh := clip.refreshTicks > 0
 	frameChanged := false
-	useDwmMargins := clip.dwmMarginsSupported == 1
-	if clip.dwmMarginsSupported == 0 || (clip.dwmMarginsSupported == 1 && geometryChanged) {
-		useDwmMargins = winapi.SetDwmBorderMargins(mainWindow, cropHeight)
-		if useDwmMargins {
-			clip.dwmMarginsSupported = 1
-		} else {
-			clip.dwmMarginsSupported = -1
+	if clip.borderMode == dwmBorderUnknown || (clip.borderMode == dwmBorderMargins && geometryChanged) {
+		switch {
+		case winapi.SetDwmBorderMargins(mainWindow, cropHeight):
+			clip.borderMode = dwmBorderMargins
+		case winapi.SetDwmBorderHidden(mainWindow, true):
+			// Border margins can be denied across processes. Hiding the border
+			// leaves the Qt window's resizing and snapping styles in place.
+			clip.borderMode = dwmBorderHidden
+			frameChanged = true
+		default:
+			clip.borderMode = dwmBorderWindowStyle
 		}
 	}
-	if useDwmMargins {
+	if clip.borderMode != dwmBorderWindowStyle {
 		if clip.styleChanged {
 			currentStyle := winapi.GetWindowStyle(mainWindow)
 			restoredStyle := clip.originalStyle | currentStyle&winapi.WindowStateStyles
@@ -279,9 +304,10 @@ func clipWindowForAd(mainWindow, adWindow windows.HWND) {
 		}
 	}
 
-	if frameChanged || delayedRefresh || (clip.dwmMarginsSupported == 1 && geometryChanged) {
+	if frameChanged || delayedRefresh || (clip.borderMode == dwmBorderMargins && geometryChanged) {
 		winapi.RefreshWindowFrame(mainWindow)
 	}
+	windowClipMap[mainWindow] = clip
 	if geometryChanged || frameChanged {
 		if !winapi.IsWindow(mainWindow) || !winapi.IsWindowVisible(mainWindow) {
 			return
@@ -310,6 +336,22 @@ func clipWindowForAd(mainWindow, adWindow windows.HWND) {
 	clip.appliedCropHeight = cropHeight
 	clip.appliedDpi = currentDpi
 	windowClipMap[mainWindow] = clip
+}
+
+func recoverCollapsedAdRect(adWindow windows.HWND, rect *winapi.Rect) bool {
+	// A previously collapsed Qt ad popup can still have its original region.
+	if rect.Left != rect.Right || rect.Top != rect.Bottom {
+		return false
+	}
+	var region winapi.Rect
+	if !winapi.GetWindowRgnBox(adWindow, &region) {
+		return false
+	}
+	rect.Right += region.Right
+	rect.Bottom += region.Bottom
+	rect.Left += region.Left
+	rect.Top += region.Top
+	return true
 }
 
 func measureAd(mainRect, adRect *winapi.Rect) (adHeight, bottomInset int32, ok bool) {
@@ -358,21 +400,26 @@ func clearWindowClip(mainWindow windows.HWND) {
 	if !winapi.IsWindow(mainWindow) {
 		return
 	}
-	if clip, known := windowClipMap[mainWindow]; known && clip.styleChanged {
+	clip := windowClipMap[mainWindow]
+	if clip.styleChanged {
 		currentStyle := winapi.GetWindowStyle(mainWindow)
 		restoredStyle := clip.originalStyle | currentStyle&winapi.WindowStateStyles
 		winapi.SetWindowStyle(mainWindow, restoredStyle)
 	}
 	winapi.SetWindowRgn(mainWindow, 0, true)
-	winapi.SetDwmBorderMargins(mainWindow, 0)
+	if clip.borderMode == dwmBorderMargins {
+		winapi.SetDwmBorderMargins(mainWindow, 0)
+	} else if clip.borderMode == dwmBorderHidden {
+		winapi.SetDwmBorderHidden(mainWindow, false)
+	}
 	winapi.SetDwmCornerPreference(mainWindow, false)
 	winapi.RefreshWindowFrame(mainWindow)
 	winapi.RedrawWindow(mainWindow)
 }
 
-func containsChromeLegacyWindow(handle windows.HWND) bool {
+func hasAdRendererSurface(handle windows.HWND) bool {
 	for _, child := range getChildWindows(handle) {
-		if winapi.GetWindowText(child) == chromeLegacyTitle {
+		if winapi.GetClassName(child) == chromeD3DWindowClass || winapi.GetWindowText(child) == chromeLegacyTitle {
 			return true
 		}
 	}

@@ -39,6 +39,27 @@ func SetDwmBorderMargins(hWnd windows.HWND, bottomCrop int32) bool {
 	return int32(hresult) >= 0
 }
 
+func SetDwmBorderHidden(hWnd windows.HWND, hidden bool) bool {
+	const dwmwaBorderColor = 34
+	const colorDefault uint32 = 0xffffffff
+	const colorNone uint32 = 0xfffffffe
+
+	color := colorDefault
+	if hidden {
+		color = colorNone
+	}
+	if err := dwmSetWindowAttribute.Find(); err != nil {
+		return false
+	}
+	hresult, _, _ := dwmSetWindowAttribute.Call(
+		uintptr(hWnd),
+		dwmwaBorderColor,
+		uintptr(unsafe.Pointer(&color)),
+		unsafe.Sizeof(color),
+	)
+	return int32(hresult) >= 0
+}
+
 func SetDwmCornerPreference(hWnd windows.HWND, doNotRound bool) bool {
 	const dwmwaWindowCornerPreference = 33
 	preference := int32(0)
