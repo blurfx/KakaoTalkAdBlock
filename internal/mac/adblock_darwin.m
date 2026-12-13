@@ -146,25 +146,63 @@ static CGFloat KTABWindowCornerRadius(void) {
     return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:tahoe] ? 16 : 10;
 }
 
+// KakaoTalk's list background, which it also leaves in the strip while no ad
+// is loaded. The cover follows the system appearance, so it matches while
+// KakaoTalk's theme does too.
+static NSColor *KTABListBackgroundColor(NSAppearance *appearance) {
+    NSAppearanceName name =
+        [appearance bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+    CGFloat white = [name isEqualToString:NSAppearanceNameDarkAqua] ? 0x22 / 255.0 : 1;
+    return [NSColor colorWithSRGBRed:white green:white blue:white alpha:1];
+}
+
 #pragma mark - Cover
 
 @interface KTABCoverView : NSView
 @property(nonatomic, copy) void (^clickHandler)(void);
 @end
 
-@implementation KTABCoverView
+@implementation KTABCoverView {
+    CALayer *_rim;
+}
 
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        CGFloat radius = KTABWindowCornerRadius();
+        CACornerMask bottomCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         self.wantsLayer = YES;
-        self.layer.cornerRadius = KTABWindowCornerRadius();
+        self.layer.cornerRadius = radius;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         // Layers of unflipped views have their origin at the bottom left.
-        self.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        self.layer.maskedCorners = bottomCorners;
         self.layer.masksToBounds = YES;
+
+        // Windows have a faint light rim along their edges, visible in dark
+        // mode, which the cover hides; redraw it along the sides and bottom.
+        _rim = [CALayer layer];
+        _rim.cornerRadius = radius;
+        _rim.cornerCurve = kCACornerCurveContinuous;
+        _rim.maskedCorners = bottomCorners;
+        _rim.borderWidth = 1;
+        _rim.borderColor = [NSColor colorWithWhite:1 alpha:0.082].CGColor;
+        [self.layer addSublayer:_rim];
+        [self layoutRim];
         self.needsDisplay = YES;
     }
     return self;
+}
+
+- (void)setFrameSize:(NSSize)size {
+    [super setFrameSize:size];
+    [self layoutRim];
+}
+
+- (void)layoutRim {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    // A point taller than the view, so that its top edge is clipped away.
+    _rim.frame = NSMakeRect(0, 0, NSWidth(self.bounds), NSHeight(self.bounds) + 1);
+    [CATransaction commit];
 }
 
 - (BOOL)wantsUpdateLayer {
@@ -172,8 +210,7 @@ static CGFloat KTABWindowCornerRadius(void) {
 }
 
 - (void)updateLayer {
-    // KakaoTalk leaves the strip in its list background while no ad is loaded.
-    self.layer.backgroundColor = NSColor.textBackgroundColor.CGColor;
+    self.layer.backgroundColor = KTABListBackgroundColor(self.effectiveAppearance).CGColor;
 }
 
 - (void)viewDidChangeEffectiveAppearance {
