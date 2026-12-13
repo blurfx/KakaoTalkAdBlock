@@ -1,20 +1,15 @@
-//go:build windows
-
 package main
 
 import (
 	"context"
 	"kakaotalkadblock/internal"
-	"kakaotalkadblock/internal/win"
-	"kakaotalkadblock/winres"
-	"os/exec"
 
 	"github.com/energye/systray"
-
-	_ "kakaotalkadblock/winres"
 )
 
 const VERSION = "2.2.8"
+
+const releasesURL = "https://github.com/blurfx/KakaoTalkAdBlock/releases"
 
 func main() {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -22,20 +17,15 @@ func main() {
 		cancel()
 		systray.Quit()
 	}
-	systray.SetOnRClick(func(menu systray.IMenu) {
-		menu.ShowMenu()
-	})
 	systray.Run(func() {
-		systray.SetIcon(winres.IconData)
+		// On macOS, click handlers can only be set once the tray exists.
+		setTrayClickHandlers()
+		setTrayIcon()
 		systray.SetTooltip("KakaoTalkAdBlock")
 		systray.AddMenuItem(VERSION, VERSION).Disable()
 		checkRelease := systray.AddMenuItem("", "Check latest releases")
 		checkRelease.Click(func() {
-			exec.Command(
-				"rundll32",
-				"url.dll,FileProtocolHandler",
-				"https://github.com/blurfx/KakaoTalkAdBlock/releases",
-			).Start()
+			openURL(releasesURL)
 		})
 		checkRelease.Hide()
 		systray.AddSeparator()
@@ -47,22 +37,24 @@ func main() {
 			}
 		}()
 
+		addPlatformMenuItems()
+
 		startupItem := systray.AddMenuItem("Run on startup", "Run on startup")
-		if win.IsStartupEnabled() {
+		if isStartupEnabled() {
 			startupItem.Check()
 		}
 		startupItem.Click(func() {
 			if startupItem.Checked() {
 				startupItem.Uncheck()
-				win.SetStartupEnabled(false)
+				setStartupEnabled(false)
 			} else {
 				startupItem.Check()
-				win.SetStartupEnabled(true)
+				setStartupEnabled(true)
 			}
 		})
-		systray.AddMenuItem("E&xit", "Exit").Click(destroy)
+		systray.AddMenuItem(exitTitle, "Exit").Click(destroy)
 
-		internal.Run(ctx)
+		runAdBlocker(ctx)
 	}, func() {
 		cancel()
 	})
